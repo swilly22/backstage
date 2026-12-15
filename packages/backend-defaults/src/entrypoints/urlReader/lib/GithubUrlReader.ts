@@ -37,15 +37,20 @@ import {
 // eslint-disable-next-line @backstage/no-relative-monorepo-imports
 import { parseGitUrlSafe } from '../../../../../integration/src/parseGitUrlSafe';
 import { RestEndpointMethodTypes } from '@octokit/rest';
-import fetch, { RequestInit, Response } from 'node-fetch';
+import nodeFetch, { Response as NodeFetchResponse } from 'node-fetch';
 import parseGitUrl from 'git-url-parse';
 import { Minimatch } from 'minimatch';
 import { Readable } from 'node:stream';
 import { toError, NotFoundError, NotModifiedError } from '@backstage/errors';
 import { ReadTreeResponseFactory, ReaderFactory } from './types';
 import { ReadUrlResponseFactory } from './ReadUrlResponseFactory';
-import { parseLastModified } from './util';
+import { parseLastModified, responseToReadable } from './util';
 import isGlob from 'is-glob';
+
+type RequestInit = {
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+};
 
 export type GhRepoResponse =
   RestEndpointMethodTypes['repos']['get']['response']['data'];
@@ -63,24 +68,31 @@ export type GhBlobResponse =
  * @public
  */
 export class GithubUrlReader implements UrlReaderService {
-  static factory: ReaderFactory = ({ config, treeResponseFactory }) => {
-    const integrations = ScmIntegrations.fromConfig(config);
-    const credentialsProvider =
-      DefaultGithubCredentialsProvider.fromIntegrations(integrations);
-    return integrations.github.list().map(integration => {
-      const reader = new GithubUrlReader(integration, {
-        treeResponseFactory,
-        credentialsProvider,
+  static factory: ReaderFactory = GithubUrlReader.createFactory({});
+
+  /** Creates readers that use the supplied fetch for GitHub resource requests. */
+  static createFactory(options: { fetch?: typeof fetch }): ReaderFactory {
+    return ({ config, treeResponseFactory }) => {
+      const integrations = ScmIntegrations.fromConfig(config);
+      const credentialsProvider =
+        DefaultGithubCredentialsProvider.fromIntegrations(integrations);
+      return integrations.github.list().map(integration => {
+        const reader = new GithubUrlReader(integration, {
+          treeResponseFactory,
+          credentialsProvider,
+          fetch: options.fetch,
+        });
+        const predicate = (url: URL) => url.host === integration.config.host;
+        return { reader, predicate };
       });
-      const predicate = (url: URL) => url.host === integration.config.host;
-      return { reader, predicate };
-    });
-  };
+    };
+  }
 
   private readonly integration: GithubIntegration;
   private readonly deps: {
     treeResponseFactory: ReadTreeResponseFactory;
     credentialsProvider: GithubCredentialsProvider;
+    fetch?: typeof fetch;
   };
 
   constructor(
@@ -88,6 +100,7 @@ export class GithubUrlReader implements UrlReaderService {
     deps: {
       treeResponseFactory: ReadTreeResponseFactory;
       credentialsProvider: GithubCredentialsProvider;
+      fetch?: typeof fetch;
     },
   ) {
     this.integration = integration;
@@ -144,15 +157,12 @@ export class GithubUrlReader implements UrlReaderService {
         }),
         Accept: 'application/vnd.github.v3.raw',
       },
-      // TODO(freben): The signal cast is there because pre-3.x versions of
-      // node-fetch have a very slightly deviating AbortSignal type signature.
-      // The difference does not affect us in practice however. The cast can
-      // be removed after we support ESM for CLI dependencies and migrate to
-      // version 3 of node-fetch.
-      // https://github.com/backstage/backstage/issues/8242
-      signal: options?.signal as any,
+      signal: options?.signal,
     });
 
+    if (!(response instanceof NodeFetchResponse)) {
+      return ReadUrlResponseFactory.fromResponse(response);
+    }
     return ReadUrlResponseFactory.fromNodeJSReadable(response.body, {
       etag: response.headers.get('ETag') ?? undefined,
       lastModifiedAt: parseLastModified(response.headers.get('Last-Modified')),
@@ -177,13 +187,7 @@ export class GithubUrlReader implements UrlReaderService {
       repoDetails.repo.archive_url,
       commitSha,
       filepath,
-      // TODO(freben): The signal cast is there because pre-3.x versions of
-      // node-fetch have a very slightly deviating AbortSignal type signature.
-      // The difference does not affect us in practice however. The cast can be
-      // removed after we support ESM for CLI dependencies and migrate to
-      // version 3 of node-fetch.
-      // https://github.com/backstage/backstage/issues/8242
-      { headers, signal: options?.signal as any },
+      { headers, signal: options?.signal },
       options,
     );
   }
@@ -236,7 +240,7 @@ export class GithubUrlReader implements UrlReaderService {
       repoDetails.repo.archive_url,
       commitSha,
       filepath,
-      { headers, signal: options?.signal as any },
+      { headers, signal: options?.signal },
     );
 
     return { files, etag: commitSha };
@@ -263,9 +267,10 @@ export class GithubUrlReader implements UrlReaderService {
     );
 
     return await this.deps.treeResponseFactory.fromTarArchive({
-      // TODO(Rugvip): Underlying implementation of fetch will be node-fetch, we probably want
-      //               to stick to using that in exclusively backend code.
-      stream: Readable.from(archive.body),
+      stream:
+        archive instanceof NodeFetchResponse
+          ? Readable.from(archive.body)
+          : responseToReadable(archive),
       subpath,
       etag: sha,
       filter: options?.filter,
@@ -331,7 +336,7 @@ export class GithubUrlReader implements UrlReaderService {
 
   private async getRepoDetails(
     url: string,
-    options?: { token?: string },
+    options?: { token?: string; signal?: AbortSignal },
   ): Promise<{
     commitSha: string;
     repo: {
@@ -343,13 +348,13 @@ export class GithubUrlReader implements UrlReaderService {
     const { ref, full_name } = parsed;
 
     const credentials = await this.getCredentials(url, options);
-    const { headers } = credentials;
+    const init = { headers: credentials.headers, signal: options?.signal };
 
     const commitStatus: GhCombinedCommitStatusResponse = await this.fetchJson(
       `${this.integration.config.apiBaseUrl}/repos/${full_name}/commits/${
-        ref || (await this.getDefaultBranch(full_name, credentials))
+        ref || (await this.getDefaultBranch(full_name, init))
       }/status?per_page=0`,
-      { headers },
+      init,
     );
 
     return {
@@ -360,11 +365,11 @@ export class GithubUrlReader implements UrlReaderService {
 
   private async getDefaultBranch(
     repoFullName: string,
-    credentials: GithubCredentials,
+    init: RequestInit,
   ): Promise<string> {
     const repo: GhRepoResponse = await this.fetchJson(
       `${this.integration.config.apiBaseUrl}/repos/${repoFullName}`,
-      { headers: credentials.headers },
+      init,
     );
 
     return repo.default_branch;
@@ -373,16 +378,22 @@ export class GithubUrlReader implements UrlReaderService {
   private async fetchResponse(
     url: string | URL,
     init: RequestInit,
-  ): Promise<Response> {
+  ): Promise<Response | NodeFetchResponse> {
     const urlAsString = url.toString();
-    const response = await fetch(urlAsString, init);
+    const response = this.deps.fetch
+      ? await this.deps.fetch(urlAsString, init)
+      : await nodeFetch(urlAsString, init);
 
     if (!response.ok) {
       // Drain the body that we are about to discard, since the underlying
       // connection is otherwise never released if the body is large. The
       // error listener keeps a connection that drops mid-drain from surfacing
       // as an uncaught exception.
-      response.body.on('error', () => {}).resume();
+      if (response instanceof NodeFetchResponse) {
+        response.body.on('error', () => {}).resume();
+      } else {
+        await response.body?.cancel().catch(() => {});
+      }
 
       let message = `Request failed for ${urlAsString}, ${response.status} ${response.statusText}`;
 
