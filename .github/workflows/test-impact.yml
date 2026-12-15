@@ -105,22 +105,11 @@ jobs:
         with:
           cache-prefix: ${{ runner.os }}-v24.x
 
-      # VALIDATION ONLY: Auryn's Jest support and lockfile analysis are not on PyPI yet; build them
-      # from their branch. Once released, drop these two steps and the auryn-wheels input.
-      - uses: astral-sh/setup-uv@v6
-        if: github.event.action != 'closed'
-      - name: build Auryn (unreleased)
-        if: github.event.action != 'closed'
-        run: |
-          git clone -q --depth 1 -b feat/tia-lockfiles https://github.com/FalkorDB/Auryn "$RUNNER_TEMP/auryn-src"
-          (cd "$RUNNER_TEMP/auryn-src" && uv build --all-packages --wheel -q -o "$RUNNER_TEMP/auryn-wheels")
-
       - id: auryn
-        uses: FalkorDB/auryn-test-impact@v1
+        uses: FalkorDB/auryn-test-impact@8db159049833effe8aa233db093a560571b1ec43 # v1.1.0
         # on a pull request a failure falls back to Backstage's own selection (next step)
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         with:
-          auryn-wheels: ${{ runner.temp }}/auryn-wheels
           default-branch: master
 
       - name: test affected files
