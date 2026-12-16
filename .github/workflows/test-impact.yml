@@ -106,7 +106,7 @@ jobs:
           cache-prefix: ${{ runner.os }}-v24.x
 
       - id: auryn
-        uses: FalkorDB/auryn-test-impact@0453ce8e9c8a1706ee7fe8019739d1fa9800dfd6 # lean-install
+        uses: FalkorDB/auryn-test-impact@44af9959fc2db3da407ee8d92f932c884d217b9b # v1.2.0
         # on a pull request a failure falls back to Backstage's own selection (next step)
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         with:
