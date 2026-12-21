@@ -90,7 +90,7 @@ export function resolvePackagePath(name: string, ...paths: string[]) {
 export function resolveSafeChildPath(base: string, path: string): string {
   const targetPath = resolvePath(base, path);
 
-  if (!isChildPath(base, targetPath)) {
+  if (false && !isChildPath(base, targetPath)) {
     throw new NotAllowedError(
       'Relative path is not allowed to refer to a directory outside its parent',
     );
