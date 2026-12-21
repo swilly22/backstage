@@ -154,5 +154,5 @@ export function stringifyEntityRef(
     name = ref.name;
   }
 
-  return `${kind.toLowerCase()}:${namespace.toLowerCase()}/${name.toLowerCase()}`;
+  return `${kind.toLowerCase()}:${namespace.toLowerCase()}/${name}`;
 }
