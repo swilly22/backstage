@@ -1,0 +1,8 @@
+# Auryn test-impact analysis (https://github.com/FalkorDB/auryn-test-impact): how to run this
+# repository's tests while recording their coverage. Each Jest test file is one test; the coverage
+# of each one is recorded on pushes to master (.github/workflows/test-impact.yml).
+[[runner]]
+name = "jest"
+kind = "jest"
+command = "yarn backstage-cli repo test --workerIdleMemoryLimit=1300M"
+jobs = 3

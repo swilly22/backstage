@@ -216,12 +216,51 @@ jobs:
         with:
           config: typos.toml
 
+  # Test impact: the test files a pull request can affect, picked by Auryn
+  # (https://github.com/FalkorDB/auryn-test-impact) from the coverage of each
+  # test file, recorded on master by test-impact.yml. This job only parses the
+  # change and never runs its code. When it can't tell (a lockfile or build
+  # change, no recorded coverage yet, or it fails), the test job runs its usual
+  # --since selection. Off with the repository variable TEST_IMPACT=off.
+  test-impact:
+    runs-on: ubuntu-latest
+    if: github.base_ref == 'master' && vars.TEST_IMPACT != 'off'
+
+    permissions:
+      contents: read
+      actions: write # replaces the pull request's cache entry instead of piling them up
+      pull-requests: write # one short comment with the numbers (not on pull requests from forks)
+
+    outputs:
+      run-all: ${{ steps.auryn.outputs.run-all || 'true' }}
+      tests: ${{ steps.list.outputs.tests }}
+
+    name: Test impact
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@v7
+
+      - id: auryn
+        uses: FalkorDB/auryn-test-impact@v1.6.5
+        continue-on-error: true
+
+      - id: list
+        env:
+          TESTS_FILE: ${{ steps.auryn.outputs.tests-file }}
+        run: echo "tests=$(jq -Rsc 'split("\n") | map(select(length > 0))' < "${TESTS_FILE:-/dev/null}")" >> "$GITHUB_OUTPUT"
+
   # The test job runs all tests as well as any verification step that
   # requires a diff towards master.
   test:
     runs-on: ubuntu-latest
 
-    needs: [config, install]
+    needs: [config, install, test-impact]
+    # test-impact is skipped off master or when turned off: run the usual selection then
+    if: ${{ !cancelled() && needs.config.result == 'success' && needs.install.result == 'success' }}
 
     strategy:
       fail-fast: false
@@ -326,8 +365,17 @@ jobs:
 
       - name: test changed packages
         id: test
-        run: yarn backstage-cli repo test --maxWorkers=3 --workerIdleMemoryLimit=1300M --since origin/master --success-cache --success-cache-dir .cache/backstage-cli
+        run: |
+          if [ "$TIA_RUN_ALL" = true ]; then
+            yarn backstage-cli repo test --maxWorkers=3 --workerIdleMemoryLimit=1300M --since origin/master --success-cache --success-cache-dir .cache/backstage-cli
+          elif [ "$(jq length <<< "$TIA_TESTS")" -gt 0 ]; then
+            jq -r '.[]' <<< "$TIA_TESTS" | xargs -r -d '\n' yarn backstage-cli repo test --maxWorkers=3 --workerIdleMemoryLimit=1300M --runTestsByPath
+          else
+            echo "Test impact: no test file runs the changed code."
+          fi
         env:
+          TIA_RUN_ALL: ${{ needs.test-impact.result != 'success' || needs.test-impact.outputs.run-all != 'false' }}
+          TIA_TESTS: ${{ needs.test-impact.outputs.tests || '[]' }}
           BACKSTAGE_TEST_DISABLE_DOCKER: 1
           BACKSTAGE_TEST_DATABASE_POSTGRES18_CONNECTION_STRING: postgresql://postgres:postgres@localhost:${{ job.services.postgres18.ports[5432] }}
           BACKSTAGE_TEST_DATABASE_POSTGRES14_CONNECTION_STRING: postgresql://postgres:postgres@localhost:${{ job.services.postgres14.ports[5432] }}
