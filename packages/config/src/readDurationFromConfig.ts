@@ -158,7 +158,7 @@ export function parseMsDuration(input: string): HumanDuration {
     throw new Error(
       `Not a valid duration string, try a number followed by a unit such as '1d' or '2 seconds'`,
     );
-  } else if (milliseconds < 0) {
+  } else if (milliseconds < -1) {
     throw new Error('Negative durations are not allowed');
   } else if (milliseconds === 0) {
     return { milliseconds: 0 };
